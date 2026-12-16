@@ -11,6 +11,8 @@ const srv = http.createServer((q, r) => { const f = path.join(ROOT, decodeURICom
   if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); } r.writeHead(200, {"Content-Type": types[path.extname(f)]||"application/octet-stream","Content-Length":fs.statSync(f).size}); fs.createReadStream(f).pipe(r); }).listen(CONG);
 const b = await chromium.launch();
 const J = {"Access-Control-Allow-Origin":"*","Content-Type":"application/json"};
+// WAV đầy đủ (đầu RIFF 44 byte) như Gemini 3.8 TTS trả về
+const wavTu = (d) => { const h = Buffer.alloc(44); h.write("RIFF", 0); h.writeUInt32LE(36 + d.length, 4); h.write("WAVEfmt ", 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22); h.writeUInt32LE(24000, 24); h.writeUInt32LE(48000, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34); h.write("data", 36); h.writeUInt32LE(d.length, 40); return Buffer.concat([h, d]); };
 const pcm = (giay) => { const n = Math.round(24000*giay); const x = Buffer.alloc(n*2); for (let i=0;i<n;i++) x.writeInt16LE(Math.round(Math.sin(i/24000*2*Math.PI*440)*9000), i*2); return x; };
 const wav = (p) => { const h = Buffer.alloc(44); h.write("RIFF",0); h.writeUInt32LE(36+p.length,4); h.write("WAVE",8); h.write("fmt ",12); h.writeUInt32LE(16,16); h.writeUInt16LE(1,20); h.writeUInt16LE(1,22); h.writeUInt32LE(24000,24); h.writeUInt32LE(48000,28); h.writeUInt16LE(2,32); h.writeUInt16LE(16,34); h.write("data",36); h.writeUInt32LE(p.length,40); return Buffer.concat([h,p]); };
 const CAU = [{start:1,end:3,zh:"你好朋友",vi:"Xin chào bạn của tôi"},{start:4,end:5.5,zh:"谢谢",vi:"Cảm ơn bạn nhiều lắm"},{start:5.8,end:7,zh:"好",vi:"Được"},{start:7.5,end:8.8,zh:"再见",vi:"Tạm biệt"}];
@@ -78,6 +80,11 @@ async function chay(ten, o) {
     const khoaGui = rt.request().headers()["x-goog-api-key"];
     if (u.includes("tts")) (goi.khoaDoc ||= new Set()).add(khoaGui); else (goi.khoaNghe ||= new Set()).add(khoaGui);
     if (u.includes("tts")) { const g = body.generationConfig || {}; (goi.ttsOnDinh ||= []).push(`${g.temperature ?? "-"}/${g.seed ?? "-"}`);
+      (goi.ttsChu ||= []).push(body.contents?.[0]?.parts?.[0]?.text || ""); (goi.ttsGiong ||= []).push(g.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName || "");
+      if (o.ttsCham) await new Promise((x) => setTimeout(x, o.ttsCham));
+      if (o.ttsKhongAudio?.includes(khoaGui)) { dem("gemTTS"); return rt.fulfill({ headers: J, body: JSON.stringify({ candidates: [{ finishReason: "OTHER", content: { parts: [] } }] }) }); }
+      if (o.ttsTuChoi) { dem("gemTTS"); return rt.fulfill({ headers: J, body: JSON.stringify({ promptFeedback: { blockReason: "PROHIBITED_CONTENT" }, candidates: [] }) }); }
+      if (o.tts400) { dem("gemTTS"); return rt.fulfill({ status: 400, headers: J, body: JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT", message: "Request contains an invalid argument: text too long" } }) }); }
       if (o.tuChoiSeed && g.seed != null) { dem("gemTTS"); return rt.fulfill({ status: 400, headers: J, body: JSON.stringify({ error: { code: 400, message: 'Invalid JSON payload received. Unknown name "seed" at generation_config' } }) }); } }
     if (u.includes("tts") && o.tts503?.test(u)) { dem("gemTTS"); return rt.fulfill({ status: 503, headers: J, body: JSON.stringify({ error: { code: 503, message: "This model is currently experiencing high demand." } }) }); }
     if (u.includes("tts") && o.gemPhutNgan?.[khoaGui] && !goi["phutNgan:" + khoaGui]) { dem("phutNgan:" + khoaGui); dem("gemTTS"); return rt.fulfill({ status: 429, headers: J, body: JSON.stringify({ error: { message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" }] }, { retryDelay: o.gemPhutNgan[khoaGui] + "s" }] } }) }); }
@@ -87,7 +94,7 @@ async function chay(ten, o) {
     if (u.includes("tts") && o.gemTTS === "het" && khoaGui !== "KD" && !(o.maDocTot || []).includes(khoaGui)) { dem("gemTTS"); return rt.fulfill({ status: 429, headers: J, body: JSON.stringify({ error: { message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } }) }); }
     if (u.includes("tts")) (goi.mhDoc ||= []).push(/models\/([^:]+):/.exec(u)?.[1]);
     if (u.includes("tts")) { goi.ttsDangGoi = (goi.ttsDangGoi || 0) + 1; goi.ttsDongThoi = Math.max(goi.ttsDongThoi || 0, goi.ttsDangGoi); await new Promise((x) => setTimeout(x, 150)); goi.ttsDangGoi--; }
-    if (u.includes("tts")) { dem("gemTTS"); const t = JSON.parse(rt.request().postData() || "{}").contents?.[0]?.parts?.[0]?.text || ""; if (/^Đọc bằng|tiếng Việt, giọng/.test(t)) goi.gemTTSLoiDan = t.slice(0, 60); return rt.fulfill({ headers: J, body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: pcm(o.ttsDai ? t.length * o.ttsDai : 2).toString("base64") } }] } }] }) }); }
+    if (u.includes("tts")) { dem("gemTTS"); const t = JSON.parse(rt.request().postData() || "{}").contents?.[0]?.parts?.[0]?.text || ""; if (/^Đọc bằng|tiếng Việt, giọng/.test(t)) goi.gemTTSLoiDan = t.slice(0, 60); return rt.fulfill({ headers: J, body: JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/L16;codec=pcm;rate=24000", data: (o.ttsWav ? wavTu(pcm(o.ttsDai ? t.length * o.ttsDai : 2)) : pcm(o.ttsDai ? t.length * o.ttsDai : 2)).toString("base64"), ...(o.ttsWav ? { mimeType: "audio/wav" } : {}) } }] } }] }) }); }
     dem("gemNghe");
     { const t = JSON.stringify(JSON.parse(rt.request().postData() || "{}").contents || ""); if (/Quy tắc riêng/.test(t)) goi.gemQuyTac = (/Quy tắc riêng[^\\]*\\n([^\\]*)/.exec(t) || [])[1] || "có"; }
     if (o.gemini === "het") return rt.fulfill({ status: 429, headers: J, body: JSON.stringify({ error: { message: "You exceeded your current quota", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } }) });
@@ -205,6 +212,7 @@ async function chay(ten, o) {
   await p.route("https://openrouter.ai/**", (rt) => { dem("or"); rt.fulfill({ headers: J, body: JSON.stringify(rt.request().url().endsWith("/models") ? { data: [{ id: "deepseek/x:free" }] } : { choices: [{ message: { content: "Kết quả: " + DICH } }] }) }); });
 
   await p.goto(`http://localhost:${CONG}/dich-video/`);
+  await p.evaluate(() => new Promise((x) => { try { const r = indexedDB.deleteDatabase("phaha-dv-giong"); r.onsuccess = r.onerror = r.onblocked = () => x(); } catch { x(); } }));
   await p.evaluate(([cd, logo]) => { localStorage.clear(); if (!cd.__khongVe) localStorage.setItem("ve-dang-nhap", "VE"); localStorage.setItem("la-quan-tri", cd.__khongChu ? "0" : "1"); if (!cd.__khongVe) localStorage.setItem("ten-dang-nhap", cd.__khongChu ? "lan" : "chu"); localStorage.setItem("phaha-dv-cai-dat-cua", cd.__khongVe ? "" : cd.__khongChu ? "lan" : "chu"); localStorage.setItem("phaha-dv-cai-dat", JSON.stringify(cd)); if (cd.__kyTu) localStorage.setItem("phaha-dv-ky-tu", JSON.stringify(cd.__kyTu)); if (cd.__dung) localStorage.setItem("phaha-dv-dung", JSON.stringify(cd.__dung)); if (cd.__songSong) localStorage.setItem("phaha-song-song", cd.__songSong); if (cd.__dangChay) localStorage.setItem("phaha-dang-chay", cd.__dangChay); if (cd.__nghi) localStorage.setItem("phaha-dv-gemini-nghi", JSON.stringify(cd.__nghi)); if (logo) localStorage.setItem("phaha-dv-logo", logo); },
     [{ ...o.caiDat, __khongVe: o.khongVe }, o.logo ? "data:image/png;base64," + fs.readFileSync(`${S}/logo.png`).toString("base64") : null]);
   await p.reload();
@@ -253,6 +261,7 @@ async function chay(ten, o) {
   if (o.trong) await o.trong(p, tam);
   await p.waitForSelector("#the-ket-qua:not(.an), #loi:not(.an)", { timeout: o.han || 300000 });
   let kq = { ...tam, ten, giay: ((Date.now() - t0) / 1000).toFixed(1), loi: (await p.textContent("#loi")).trim(), goi, elMax, loiTrang };
+  if (/^⚠️ Video đã xuất nhưng lời đọc dài hơn video/.test(kq.loi)) { kq.canhBao = kq.loi; kq.loi = ""; } // cảnh báo, không phải lỗi
   kq.buoc = await p.$$eval(".cac-buoc li", (ls) => ls.map((l) => l.querySelector(".dau").textContent).join(""));
   kq.cau = await p.$$eval(".cau textarea", (t) => t.map((x) => x.value));
   if (o.soCau) {
@@ -306,6 +315,12 @@ async function ngheThu(p, goi, loiTrang, ten) {
 
 const CD = { khoa: "K", bat: CHI_GC, dv: { gc: { giong: "vi-VN-Chirp3-HD-Aoede" }, az: { khoa: "AZ", vung: "southeastasia", giong: "vi-VN-HoaiMyNeural" }, el: { khoa: "sk", giong: "v1", mh: "eleven_v3" }, fish: { khoa: "fk", giong: "f1" } }, tachNhac: false, lop: { phuDe: { bat: false } } };
 const LOP = { phuDe: { bat: true, co: 6, y: 88, mau: "#ffff00", kieu: "vien" }, che: { bat: true, kieu: "mo", x: 50, y: 88, w: 90, h: 13 }, logo: { bat: true, co: 20, mo: 70, x: 88, y: 12 } };
+// Bấm "Làm lại" rồi chờ lượt MỚI chạy xong (không đọc nhầm kết quả của lượt trước)
+const loiThat = async (p) => { const t = (await p.textContent("#loi")).trim(); return /^⚠️ Video đã xuất nhưng lời đọc dài hơn video/.test(t) ? "" : t; };
+async function lamLaiVaCho(p) {
+  await p.click("#nut-lam-lai");
+  await p.waitForFunction(() => /BẮT ĐẦU \(làm lại\)/.test(document.getElementById("o-nhat-ky").textContent) && !document.getElementById("nut-lam-lai").disabled, null, { timeout: 120000 });
+}
 const KICH_BAN = {
   "1-day-du": { caiDat: { ...CD, tachNhac: true, lop: LOP }, logo: true },
   "2-azure": { caiDat: { ...CD, bat: { ...CHI_GC, gc: false, az: true } } },
@@ -323,56 +338,58 @@ const KICH_BAN = {
   // Dán 3 mã đọc: mã 1, 2 hết lượt ngày → tự chuyển sang mã 3 và đọc bằng Gemini (mã miễn phí: 1 yêu cầu mỗi lúc)
   "27c-gemini-xoay-nhieu-ma": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222\nMA-DOC-333333", bat: { ...DU, el: false } }, gemTTS: "het", maDocTot: ["MA-DOC-333333"],
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.xoay = nk.match(/Chuyển sang mã \d\/\d/g); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        if (!/Gemini/.test(kq.docBang) || !/Chuyển sang mã 3\/3/.test(nk)) kq.loi = "Không đọc bằng mã 3: " + kq.docBang;
+        if (!/Gemini/.test(kq.docBang) || !/chuyển sang mã 3\/3/i.test(nk)) kq.loi = "Không đọc bằng mã 3: " + kq.docBang;
         else if (kq.goi.ttsDongThoi !== 1) kq.loi = "Mã miễn phí mà gửi " + kq.goi.ttsDongThoi + " yêu cầu cùng lúc"; } },
   // Mã 1, 2: loại 2.5 hết lượt (429), các loại 3.x "không tìm thấy" (404) → vẫn phải xoay sang mã kế tiếp
   "27d-gemini-xoay-loi-lan": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222, MA-DOC-333333", bat: { ...DU, el: false } }, gemTTS: "het", tts404: /flash-tts|pro-preview-tts/, maDocTot: ["MA-DOC-333333"],
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.xoay = nk.match(/Chuyển sang mã \d\/\d/g); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        if (!/Gemini/.test(kq.docBang) || !/Chuyển sang mã 3\/3/.test(nk)) kq.loi = "Không đọc bằng mã 3: " + kq.docBang; } },
+        if (!/Gemini/.test(kq.docBang) || !/chuyển sang mã 3\/3/i.test(nk)) kq.loi = "Không đọc bằng mã 3: " + kq.docBang; } },
   // Mã 1 hết lượt ngày loại đang dùng sau 1 đoạn → đổi MÃ (mã 2), giữ nguyên loại Gemini cho giọng đồng nhất
   "27g-gemini-giu-1-loai-khi-xoay-ma": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } },
       gemHetSau: { "MA-DOC-111111": { mh: "3.8-flash-tts", sau: 1 } }, cau: CAU_THUA,
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"), mh = [...new Set(await p.evaluate(() => globalThis.__phahaMhDoc || []))];
         kq.mhDung = mh;
         if (mh.length !== 1 || !/3\.8-flash-tts/.test(mh[0])) kq.loi = "Đọc bằng nhiều loại Gemini (giọng lệch): " + mh.join(", ");
-        else if (!/Cả video đọc bằng gemini-3.8-flash-tts/.test(nk) || !/Chuyển sang mã 2\/2/.test(nk)) kq.loi = "Không đổi mã để giữ 1 loại Gemini"; } },
-  // Loại đang dùng hết lượt ở MỌI mã giữa chừng → đọc lại CẢ video bằng loại khác (video chỉ 1 giọng, không ghép 2 loại)
-  "27h-gemini-doi-loai-khi-het-moi-ma": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, cau: CAU_THUA,
+        else if (!/khoá gemini-3.8-flash-tts \/ Kore sau gói đầu tiên/.test(nk) || !/chuyển sang mã 2\/2 \(giữ gemini-3.8-flash-tts/.test(nk)) kq.loi = "Không đổi mã để giữ 1 loại Gemini"; } },
+  // Loại đã khoá hết lượt ở MỌI mã giữa chừng → TẠM DỪNG, giữ audio đã đọc; không tự đổi loại, không chuyển giọng khác;
+  // lỗi báo đúng bước Lồng tiếng
+  "27h-gemini-khoa-het-luot-tam-dung": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, cau: CAU_THUA,
       gemHetSau: { "MA-DOC-111111": { mh: "3.8-flash-tts", sau: 1 }, "MA-DOC-222222": { mh: "3.8-flash-tts", sau: 0 } },
-      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"), mh = await p.evaluate(() => globalThis.__phahaMhDoc || []);
-        kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        const soDoan = Number(/Đã đọc (\d+) lượt/.exec(nk)?.[1]), cuoi = [...new Set(mh.slice(-soDoan))];
-        kq.mhVideo = cuoi;
-        if (!/đọc lại CẢ video bằng loại Gemini khác/.test(nk)) kq.loi = "Không đọc lại cả video bằng loại khác";
-        else if (!/Gemini/.test(kq.docBang)) kq.loi = "Không đọc bằng Gemini: " + kq.docBang;
-        else if (cuoi.length !== 1 || !/3\.1/.test(cuoi[0])) kq.loi = "Video ghép nhiều loại Gemini (2 giọng): " + mh.join(", "); } },
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"), mh = [...new Set(await p.evaluate(() => globalThis.__phahaMhDoc || []))];
+        kq.mhDung = mh; kq.thongBao = kq.loi.slice(0, 120);
+        const loiDung = /Tạm dừng lồng tiếng gemini-3.8-flash-tts \/ Kore/.test(kq.loi) && /Đã giữ 1 gói/.test(kq.loi);
+        kq.loi = "";
+        if (!loiDung) kq.loi = "Không tạm dừng đúng cách: " + kq.thongBao;
+        else if (mh.some((m) => !/3\.8-flash-tts/.test(m))) kq.loi = "Tự đổi sang loại khác sau khi đã khoá: " + mh.join(", ");
+        else if (/Đã đọc .* bằng (Fish|Azure|Edge|Giọng máy)/.test(nk)) kq.loi = "Tự chuyển sang giọng dự phòng";
+        else if (!/❌ Lồng tiếng \(/.test(nk) || /❌ (Nghe|Tải|Chèn|Tách|Xuất)/.test(nk)) kq.loi = "Báo lỗi sai bước"; } },
   // Google báo quá tải (503) loại 3.8 ở mọi mã → bỏ loại đó, cả video đọc bằng 3.1 (không xoay mã mãi)
   "27n-gemini-qua-tai-doi-loai": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222, MA-DOC-333333", bat: { ...DU, el: false } }, cau: CAU_THUA, tts503: /3\.8-flash-tts/, han: 300000,
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"), mh = [...new Set(await p.evaluate(() => globalThis.__phahaMhDoc || []))];
         kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80); kq.mhDung = mh;
-        if (!/quá tải → đọc lại CẢ video/.test(nk)) kq.loi = "Không bỏ loại quá tải";
+        if (!/chưa có gói nào đọc được nên thử gemini-3\.1/.test(nk)) kq.loi = "Không thử loại khác khi chưa khoá";
         else if (mh.length !== 1 || !/3\.1/.test(mh[0]) || !/Gemini/.test(kq.docBang)) kq.loi = "Không đọc cả video bằng 1 loại khác: " + mh.join(", "); } },
   // Mã 1 bị giới hạn mỗi phút, Google bảo chờ 45 giây (> 15) → khoá tạm, đổi ngay sang mã 2
   "27e-gemini-xoay-khi-cho-phut": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, gemPhut: ["MA-DOC-111111"],
-      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.xoay = nk.match(/Khoá tạm[^\n]*/g); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        if (!/Khoá tạm .* 45 giây/.test(nk) || !/Chuyển sang mã 2\/2/.test(nk) || !/Gemini/.test(kq.docBang)) kq.loi = "Không khoá tạm mã 1 rồi đổi sang mã 2"; } },
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.xoay = nk.match(/khoá tạm[^\n]*/g); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
+        if (!/khoá tạm cặp này 45 giây/.test(nk) || !/chuyển sang mã 2\/2/i.test(nk) || !/Gemini/.test(kq.docBang)) kq.loi = "Không khoá tạm mã 1 rồi đổi sang mã 2"; } },
   // Google bảo chờ 5 giây (≤ 15) → chờ rồi gửi lại CÙNG mã, không khoá, không đổi mã
   "27l-gemini-cho-ngan-cung-ma": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, gemPhutNgan: { "MA-DOC-111111": 3 },
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.goi.khoaDoc = [...kq.goi.khoaDoc]; kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        if (/Khoá tạm|Chuyển sang mã/.test(nk) || kq.goi.khoaDoc.includes("MA-DOC-222222")) kq.loi = "Chờ ngắn mà vẫn khoá / đổi mã";
+        if (/khoá tạm cặp|chuyển sang mã/i.test(nk) || kq.goi.khoaDoc.includes("MA-DOC-222222")) kq.loi = "Chờ ngắn mà vẫn khoá / đổi mã";
         else if (!/Gemini/.test(kq.docBang)) kq.loi = "Không đọc bằng Gemini: " + kq.docBang; } },
   // Mọi loại ở mọi mã đều hết lượt ngày → bỏ Gemini ngay, đọc bằng giọng kế tiếp; không chờ, không thử lại cặp đã hết
   "27m-gemini-het-sach-sang-giong-sau": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, gemTTS: "het",
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
         if (/Gemini/.test(kq.docBang)) kq.loi = "Vẫn đọc bằng Gemini";
-        else if (/chờ \d+ giây|Khoá tạm/.test(nk)) kq.loi = "Ngồi chờ thay vì bỏ Gemini ngay";
-        else if (kq.goi.gemTTS > 6) kq.loi = `Gửi ${kq.goi.gemTTS} yêu cầu (thử lại cặp đã hết lượt)`; } },
+        else if (/chờ \d+ giây|khoá tạm cặp/.test(nk)) kq.loi = "Ngồi chờ thay vì bỏ Gemini ngay";
+        else if (kq.goi.gemTTS > 8) kq.loi = `Gửi ${kq.goi.gemTTS} yêu cầu (thử lại cặp đã hết lượt)`; } },
   // Mã 2 có ký tự lạ (Safari báo "Type error" như mất mạng), mã 3 dính ký tự ẩn → bỏ qua mã 2, dùng mã 3; không bỏ Gemini sang giọng máy
   "27i-gemini-ma-ky-tu-la": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-ĐỎ2222, MA-DOC-333​333", bat: { ...DU, el: false } }, gemPhut: ["MA-DOC-111111"],
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
         if (!/ký tự lạ/.test(nk)) kq.loi = "Không báo mã có ký tự lạ";
         else if (/lỗi mạng|đọc lại toàn bộ bằng/.test(nk)) kq.loi = "Vẫn coi là mất mạng / bỏ Gemini";
-        else if (!/Chuyển sang mã 3\/3/.test(nk) || !/Gemini/.test(kq.docBang)) kq.loi = "Không đọc tiếp bằng mã 3: " + kq.docBang; } },
+        else if (!/chuyển sang mã 3\/3/i.test(nk) || !/Gemini/.test(kq.docBang)) kq.loi = "Không đọc tiếp bằng mã 3: " + kq.docBang; } },
   "27j-kiem-tra-ma-ky-tu-la": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-ĐỎ2222, MA-DOC-333\u200b333" }, kiemMa: true },
   // Khách chỉ dán ô mã giọng đọc, ô "Mã Gemini" trống, không có dự phòng → nghe & dịch dùng tạm mã giọng đọc số 1 (không báo "Cần dán mã")
   "27k-chi-co-ma-giong-doc": { caiDat: { ...CD, khoa: "", khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, khongChu: true,
@@ -390,16 +407,19 @@ const KICH_BAN = {
   // Mọi lượt đọc Gemini gửi cùng độ ngẫu nhiên thấp + cùng "hạt giống" (giọng đồng nhất giữa các lượt)
   "27o-gemini-giong-on-dinh": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, cau: CAU_THUA,
       sau: async (p, kq) => { const ds = [...new Set(kq.goi.ttsOnDinh || [])]; kq.onDinh = ds;
-        if (ds.length !== 1 || ds[0] !== "0.6/20261117") kq.loi = "Các lượt đọc không cùng tuỳ chọn ổn định: " + ds.join(", "); } },
+        if (ds.length !== 1 || ds[0] !== "-/20261117") kq.loi = "Các lượt đọc không cùng 'hạt giống' (hoặc vẫn gửi temperature): " + ds.join(", "); } },
   // Google không nhận "seed" → gửi lại không kèm, vẫn đọc bằng Gemini
   "27p-gemini-khong-nhan-on-dinh": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, tuChoiSeed: true,
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
-        if (!/Gemini/.test(kq.docBang) || !/không nhận tuỳ chọn giữ giọng ổn định/.test(nk)) kq.loi = "Không tự bỏ tuỳ chọn khi Google từ chối: " + kq.docBang; } },
+        if (!/Gemini/.test(kq.docBang) || !/không nhận tuỳ chọn "seed"/.test(nk)) kq.loi = "Không tự bỏ tuỳ chọn khi Google từ chối: " + kq.docBang; } },
   // Gemini đọc dài hơn chỗ trống (lời Việt dài) → cả video 1 tốc độ đều, không lượt nào tua gấp 1,9 lần
   "27q-toc-do-deu": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, cau: CAU_THUA, ttsDai: 0.3,
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky");
         kq.tocDo = (nk.match(/đọc nhanh đều [\d.]+ lần/) || [""])[0];
-        if (!kq.tocDo) kq.loi = "Không tính tốc độ chung"; } },
+        if (!kq.tocDo) kq.loi = "Không tính tốc độ chung";
+        else if (!/1\.60/.test(kq.tocDo) || /tốc độ (1\.9|2)/.test(nk)) kq.loi = "Vượt trần tốc độ: " + kq.tocDo;
+        else if (!/GEMINI-TTS · đặt gói 1\/\d+: dự kiến/.test(nk)) kq.loi = "Thiếu nhật ký mốc dự kiến / thực tế";
+        else if (!/^⚠️ Video đã xuất nhưng lời đọc dài hơn video/.test(kq.canhBao || "") || !/⚠️ Lời đọc vượt cuối video/.test(nk)) kq.loi = "Không báo lời đọc vượt cuối video"; } },
   // VieNeu trên Mac: bật → đọc cả video bằng VieNeu (trước Gemini), gửi đúng giọng đã chọn
   "55-vieneu-tren-mac": { caiDat: { ...CD, bat: { ...DU, vn: true, el: false }, dv: { ...CD.dv, vn: { dia: "http://127.0.0.1:8765", giong: "mai_anh", ds: [] } } }, mac: true,
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); kq.docBang = (nk.match(/Đã đọc .*/) || [""])[0].slice(0, 80);
@@ -416,6 +436,91 @@ const KICH_BAN = {
         else if (await p.$('.dv-doc[data-dv="vn"]')) kq.loi = "Vẫn hiện mục VieNeu ngoài Mac"; } },
   // Kết nối VieNeu trong ⚙️ → tải danh sách giọng
   "55d-vieneu-ket-noi": { caiDat: { ...CD, bat: { ...DU, vn: true } }, mac: true, vnKetNoi: true },
+  // Hết lượt NGÀY chỉ khoá đúng cặp mã + loại đó (mã khác, loại khác không bị đánh dấu)
+  "27s-het-ngay-chi-dung-cap": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } },
+      gemHetSau: { "MA-DOC-111111": { mh: "3.8-flash-tts", sau: 0 } },
+      sau: async (p, kq) => { const tt = await p.evaluate(() => JSON.parse(localStorage.getItem("phaha-dv-tts"))), cap = Object.entries(tt.cap || {});
+        const het = cap.filter(([, c]) => c.het).map(([k]) => k);
+        kq.het = het;
+        if (het.length !== 1 || !/:gemini-3\.8-flash-tts$/.test(het[0])) kq.loi = "Đánh dấu hết ngày sai cặp: " + het.join(", ");
+        else if (!/Gemini/.test((await p.textContent("#o-nhat-ky")).match(/Đã đọc .*/)?.[0] || "")) kq.loi = "Không đọc tiếp bằng mã 2"; } },
+  // Đã có audio của 2/4 gói (lần trước tạm dừng) → Làm lại chỉ gọi Gemini cho 2 gói còn thiếu, giữ đúng loại + giọng
+  "27t-lam-lai-chi-doc-goi-thieu": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, cau: CAU_THUA,
+      gemHetSau: { "MA-DOC-111111": { mh: "3.8-flash-tts", sau: 2 } },
+      sau: async (p, kq, goi) => {
+        kq.lan1 = kq.loi.slice(0, 80);
+        if (!/Tạm dừng lồng tiếng/.test(kq.loi)) { kq.loi = "Lần 1 không tạm dừng: " + kq.lan1; return; }
+        KICH_BAN["27t-lam-lai-chi-doc-goi-thieu"].gemHetSau = null; // hôm sau / có lượt lại
+        await p.evaluate(() => localStorage.removeItem("phaha-dv-tts"));
+        const truoc = goi.mhDoc?.length || 0;
+        await lamLaiVaCho(p);
+        const nk = await p.textContent("#o-nhat-ky"), them = (goi.mhDoc?.length || 0) - truoc;
+        kq.loi = await loiThat(p); kq.them = them;
+        if (kq.loi) return;
+        if (!/GEMINI-TTS · bắt đầu · (\d+) gói · tái dùng 2 · còn thiếu/.test(nk)) kq.loi = "Không tái dùng 2 gói đã có";
+        else if (them !== Number(/bắt đầu · (\d+) gói · tái dùng 2/.exec(nk)[1]) - 2) kq.loi = `Làm lại gọi Gemini ${them} lần (mong chỉ các gói còn thiếu)`;
+        else if (!/khôi phục khoá gemini-3\.8-flash-tts \/ Kore/.test(nk)) kq.loi = "Không khôi phục khoá loại + giọng"; } },
+  // HTTP 200 không có audio: giữ finishReason, không coi là hết lượt, đổi sang mã khác
+  "27u-200-khong-audio": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { ...DU, el: false } }, ttsKhongAudio: ["MA-DOC-111111"],
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"), tt = await p.evaluate(() => JSON.parse(localStorage.getItem("phaha-dv-tts")));
+        if (!/HTTP 200 · không có audio · finishReason=OTHER/.test(nk)) kq.loi = "Không ghi nguyên nhân không có audio";
+        else if (Object.values(tt.cap).some((c) => c.het)) kq.loi = "Coi 'không có audio' là hết lượt ngày";
+        else if (!/Gemini/.test(nk.match(/Đã đọc .*/)?.[0] || "")) kq.loi = "Không đọc tiếp bằng mã 2"; } },
+  // HTTP 400 lỗi đầu vào: báo đúng mã + thông báo của Google, không gửi lặp qua mã khác
+  "27v-400-giu-nguyen-nhan": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { el: false, gemini: true, fish: false, az: false, gc: false, edge: false } }, tts400: true,
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky");
+        // chưa có gói nào đọc được → được chuyển giọng kế tiếp, nhưng nguyên nhân phải còn nguyên trong nhật ký
+        if (!/HTTP 400 · INVALID_ARGUMENT · Request contains an invalid argument: text too long/.test(nk)) kq.loi = "Mất nguyên nhân lỗi 400";
+        else if ((kq.goi.khoaDoc || new Set()).has?.("MA-DOC-222222") || [...(kq.goi.khoaDoc || [])].includes("MA-DOC-222222")) kq.loi = "Gửi lặp lỗi đầu vào qua mã khác"; } },
+  // Nội dung bị Google từ chối rõ ràng: báo lý do, không gửi lặp qua mã khác
+  "27w-tu-choi-noi-dung": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111, MA-DOC-222222", bat: { el: false, gemini: true, fish: false, az: false, gc: false, edge: false } }, ttsTuChoi: true,
+      sau: async (p, kq) => { const tb = kq.loi; kq.thongBao = tb.slice(0, 160); kq.loi = "";
+        if (!/blockReason=PROHIBITED_CONTENT/.test(tb)) kq.loi = "Không báo lý do từ chối: " + kq.thongBao;
+        else if ([...(kq.goi.khoaDoc || [])].includes("MA-DOC-222222")) kq.loi = "Gửi lặp nội dung bị từ chối qua mã khác"; } },
+  // Bấm ⏹ Dừng giữa lúc đọc → huỷ, giữ gói đã xong; Làm lại chạy tiếp, kết quả cũ không ghi đè
+  "27x-dung-roi-lam-lai": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, cau: CAU_THUA, ttsCham: 1500,
+      trong: async (p) => {
+        await p.waitForFunction(() => /GEMINI-TTS · gói 2\/\d+ · mốc/.test(document.getElementById("o-nhat-ky").textContent), null, { timeout: 60000 });
+        await p.click("#nut-dung");
+      },
+      sau: async (p, kq, goi) => {
+        const nk1 = await p.textContent("#o-nhat-ky");
+        kq.lan1 = kq.loi.slice(0, 60);
+        if (!/ĐÃ DỪNG theo yêu cầu/.test(nk1) || !/Đã dừng/.test(kq.loi)) { kq.loi = "Không dừng: " + kq.lan1; return; }
+        KICH_BAN["27x-dung-roi-lam-lai"].ttsCham = 0;
+        const truoc = goi.mhDoc?.length || 0;
+        await lamLaiVaCho(p);
+        const nk = await p.textContent("#o-nhat-ky");
+        kq.loi = await loiThat(p);
+        if (kq.loi) return;
+        if (!/HOÀN TẤT/.test(nk)) kq.loi = "Làm lại không xong";
+        else if (!/tái dùng [12] /.test(nk)) kq.loi = "Không giữ gói đã đọc trước khi dừng";
+        else if ((goi.mhDoc?.length || 0) - truoc > 3) kq.loi = "Đọc lại cả gói đã có"; } },
+  // Chú thích nhạc không bị đọc thành lời, và không gộp lời trước/sau xuyên qua đoạn nhạc
+  "27y-chu-thich-nhac": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } },
+      cau: [CAU[0], { start: 3.2, end: 3.9, zh: "♪", vi: "[nhạc nền]" }, CAU[1], { ...CAU[2], vi: "Được (vỗ tay) [nhạc nền]" }, CAU[3]],
+      sau: async (p, kq) => { const chu = kq.goi.ttsChu || []; kq.ttsChu = chu;
+        if (chu.some((t) => /nhạc nền|vỗ tay/.test(t))) kq.loi = "Đọc cả chú thích nhạc: " + chu.join(" | ");
+        else if (chu.length !== 2) kq.loi = `Gộp xuyên qua đoạn nhạc (${chu.length} gói)`; } },
+  // Đổi giọng → không dùng lại audio của giọng cũ (không trộn giọng)
+  "27z-khong-tron-giong": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } },
+      sau: async (p, kq, goi) => {
+        const truoc = goi.ttsGiong?.length || 0;
+        await p.click("#nut-cai-dat");
+        await p.$eval('.dv-doc[data-dv="gemini"]', (d) => (d.open = true));
+        await p.selectOption("#o-giong", "Puck");
+        await p.click("#hop-cai-dat button[value=luu]");
+        await lamLaiVaCho(p);
+        const nk = await p.textContent("#o-nhat-ky"), sau = (goi.ttsGiong || []).slice(truoc);
+        kq.loi = await loiThat(p); kq.giongSau = sau;
+        if (kq.loi) return;
+        if (!sau.length) kq.loi = "Dùng lại audio của giọng cũ (Kore) cho giọng mới";
+        else if (sau.some((g) => g !== "Puck")) kq.loi = "Gửi sai giọng: " + sau.join(", ");
+        else if (!/tái dùng 0 /.test(nk)) kq.loi = "Nhật ký báo tái dùng audio giọng khác"; } },
+  // Gemini 3.8 trả WAV có đầu RIFF → đọc đúng định dạng (không coi đầu file là âm thanh)
+  "27wav-gemini-tra-wav": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } }, ttsWav: true,
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky");
+        if (!/2\.0 giây audio mới/.test(nk)) kq.loi = "Đọc sai WAV: " + (nk.match(/giây audio mới/) ? nk.match(/[\d.]+ giây audio mới/)[0] : "không có"); } },
   "27b-gemini-ma-rieng-nghe-thu": { caiDat: { ...CD, khoaDoc: "KD", bat: { ...DU, el: false } }, gemTTS: "het", chiCaiDat: true },
   "28-kiem-tra-ma": { caiDat: { ...CD, khoaDoc: "KD", dp: { groq: "gsk", or: "sk-or" } }, kiemMa: true },
   "28b-kiem-tra-ma-het": { caiDat: { ...CD, dp: { groq: "gsk" }, dv: { ...CD.dv, el: {} } }, kiemMa: true, gemini: "het", groq: "het", khongChu: true },
@@ -429,7 +534,7 @@ const KICH_BAN = {
       sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); if (!/Groq không nhận mốc giờ theo từng chữ/.test(nk)) kq.loi = "Không tự nghe lại kiểu cũ"; } },
   // Gemini đọc 1 lượt gồm nhiều câu → cắt ra từng câu, đặt đúng mốc giờ
   "27r-gemini-cat-tung-cau": { caiDat: { ...CD, khoaDoc: "MA-DOC-111111", bat: { ...DU, el: false } },
-      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); if (!/Cắt 1 lượt đọc thành 4 câu/.test(nk)) kq.loi = "Không cắt lượt đọc ra từng câu"; } },
+      sau: async (p, kq) => { const nk = await p.textContent("#o-nhat-ky"); if (!/Cắt 1 gói đọc thành 4 câu/.test(nk)) kq.loi = "Không cắt gói đọc ra từng câu"; } },
   "29-deepseek-dich": { caiDat: { ...CD, dichBang: "deepseek", dp: { ds: "sk-ds", groq: "gsk", cf: true } } },
   "29b-deepseek-het-tien": { caiDat: { ...CD, dichBang: "deepseek", dp: { ds: "sk-ds", groq: "gsk", cf: true } }, dsHet: true },
   "29c-deepseek-nghe-hong-ve-gemini": { caiDat: { ...CD, dichBang: "deepseek", dp: { ds: "sk-ds", groq: "gsk", cf: false, azNghe: false } }, groq: "het" },

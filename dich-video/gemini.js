@@ -48,8 +48,8 @@ export function quenGhiNhoGemini(caHanMuc = false) {
 }
 
 // ----- Mã dùng cho từng việc -----
-// Ô "Gemini riêng cho giọng đọc" nhận tối đa 10 mã (cách nhau bằng dấu phẩy, khoảng trắng hoặc xuống dòng)
-export const dsKhoaDoc = () => [...new Set(lamSachMa(caiDat.khoaDoc).split(/[\s,;]+/).filter(Boolean))].slice(0, 10);
+// Ô "Gemini riêng cho giọng đọc" nhận tối đa 20 mã (cách nhau bằng dấu phẩy, khoảng trắng hoặc xuống dòng)
+export const dsKhoaDoc = () => [...new Set(lamSachMa(caiDat.khoaDoc).split(/[\s,;]+/).filter(Boolean))].slice(0, 20);
 // Mã nghe & dịch: ô "Mã Gemini"; để trống mà có mã giọng đọc → dùng tạm mã giọng đọc số 1 (khách hay chỉ dán ô giọng đọc)
 export const maNghe = () => lamSachMa(caiDat.khoa) || dsKhoaDoc()[0] || "";
 const khoaGemini = () => maNghe();

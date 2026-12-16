@@ -63,6 +63,12 @@ async function chay(lamTuDau) {
     return;
   }
   S.dangChay = true;
+  // nút ⏹ Dừng: huỷ yêu cầu giọng đọc đang gửi, dừng hàng đợi; các gói giọng đã đọc xong vẫn được giữ
+  S.dieuKhien = new AbortController();
+  S.tinHieuDung = S.dieuKhien.signal;
+  S.vuotCuoi = null;
+  $("nut-dung").classList.remove("an");
+  $("nut-dung").disabled = false;
   batDauLanMoiGemini();
   batDauLanMoiNghe();
   batDauNhat();
@@ -78,11 +84,19 @@ async function chay(lamTuDau) {
   try {
     await quyTrinh(lamTuDau, viec);
   } catch (loi) {
-    console.error(loi);
-    nhat("❌ Chi tiết lỗi: " + (loi?.message || loi) + (loi?.status ? ` (mã ${loi.status})` : ""));
-    buoc(viec.buocDang, "loi");
-    baoLoi(loiDeHieu(loi));
+    if (loi?.name === "AbortError" || S.tinHieuDung?.aborted) {
+      nhat("⏹ ĐÃ DỪNG theo yêu cầu · giữ các gói giọng đã đọc xong (bấm “🔁 Làm lại” để chạy tiếp, chỉ đọc phần còn thiếu)");
+      buoc(viec.buocDang, "bo", "Đã dừng");
+      baoLoi("⏹ Đã dừng. Bấm “🔁 Làm lại” để chạy tiếp – các gói giọng Gemini đã đọc xong được giữ lại.", true);
+    } else {
+      console.error(loi);
+      nhat("❌ Chi tiết lỗi: " + (loi?.message || loi) + (loi?.status ? ` (mã ${loi.status})` : ""));
+      // lỗi mang theo bước của nó (vd lồng tiếng chạy song song) → đánh dấu đúng bước đó
+      buoc(loi?.buoc || viec.buocDang, "loi");
+      baoLoi(loiDeHieu(loi));
+    }
   } finally {
+    $("nut-dung").classList.add("an");
     // Lỗi giữa chừng mà tách nhạc (chạy song song) vẫn đang làm → dừng hẳn để lần sau chạy lại sạch sẽ
     if (viec.huaNhacSom && S.dangTachNhac) dungTachNhac();
     S.dangChay = false;
@@ -105,17 +119,22 @@ function dongChoVeHinh() {
 }
 
 async function quyTrinh(lamTuDau, viec) {
+  // Bấm ⏹ Dừng → các bước đang chờ dừng ngay (không đợi tách nhạc / chèn chữ chạy xong)
+  const choDung = new Promise((_, ko) => S.tinHieuDung.addEventListener("abort", () => ko(new DOMException("Đã dừng", "AbortError")), { once: true }));
+  choDung.catch(() => {});
+  let loiLong = new Promise(() => {}); // lồng tiếng hỏng / tạm dừng → báo ngay, không chờ các bước khác
+  const cho = (p) => Promise.race([p, choDung, loiLong]);
   buoc("tai", "dang");
-  await taiFfmpeg();
+  await cho(taiFfmpeg());
   buoc("tai", "xong");
-  let thongTin = await ganVideo();
+  let thongTin = await cho(ganVideo());
 
   // 1. Tách tiếng + nghe & dịch (bỏ qua khi "Làm lại" với lời thoại đã sửa)
   if (lamTuDau) {
     viec.buocDang = "tach";
     buoc("tach", "dang");
     if (!thongTin.coTieng) throw new Error("Video này không có tiếng.");
-    const pcm = await tachTieng();
+    const pcm = await cho(tachTieng());
     ghiDoToGoc(pcm); // để sau này tìm chỗ nhạc nền còn sót giọng gốc
     buoc("tach", "xong", `${dongHo(S.thoiLuong)} âm thanh`);
     // Tách nhạc chạy trên máy, nghe & dịch chủ yếu chờ mạng → bắt đầu tách nhạc NGAY, chạy song song cho nhanh.
@@ -129,11 +148,11 @@ async function quyTrinh(lamTuDau, viec) {
     }
     viec.buocDang = "dich";
     buoc("dich", "dang");
-    S.cacCau = await ngheVaDich(pcm);
+    S.cacCau = await cho(ngheVaDich(pcm));
     if (!S.cacCau.length) throw new Error("Không nghe thấy lời nói tiếng Trung nào trong video.");
     buoc("dich", "xong", `${S.cacCau.length} câu`);
     veLoiThoai();
-    if (caiDat.kiemPd) await choKiemPhuDe();
+    if (caiDat.kiemPd) await cho(choKiemPhuDe());
   }
 
   // 2. Lồng tiếng: chủ yếu chờ mạng → chạy song song với tách nhạc / chèn chữ (chạy trên máy)
@@ -141,11 +160,13 @@ async function quyTrinh(lamTuDau, viec) {
   const coVe = canVe(caiDat.lop, S.cacCau, S.anhLogo);
   moChoVeHinh(coVe);
   const daChonGiong = new Promise((x) => (S.baoChonGiong = x));
-  const huaLong = Promise.resolve().then(longTieng).then((r) => { buoc("long", "xong"); return r; });
+  const huaLong = Promise.resolve().then(longTieng).then((r) => { buoc("long", "xong", S.vuotCuoi ? `⚠️ lời đọc vượt cuối video ${S.vuotCuoi.giay.toFixed(1)} giây` : ""); return r; });
   huaLong.catch(() => {});
+  loiLong = huaLong.then(() => new Promise(() => {}));
+  loiLong.catch(() => {});
   // Giọng máy cần nhiều bộ nhớ lúc khởi động: nếu phải dùng Giọng máy thì cho đọc TRƯỚC khi tách nhạc/chèn chữ
   // (lúc điện thoại còn rảnh), đọc xong tắt hẳn rồi mới làm các bước nặng
-  const giongChon = await Promise.race([daChonGiong, huaLong.then(() => "", () => ""), new Promise((x) => setTimeout(() => x(""), 90000))]);
+  const giongChon = await cho(Promise.race([daChonGiong, huaLong.then(() => "", () => ""), new Promise((x) => setTimeout(() => x(""), 90000))]));
   if (giongChon === "may") {
     viec.buocDang = "long";
     await huaLong; // Giọng máy hỏng thì báo luôn, khỏi tách nhạc/chèn chữ vô ích
@@ -158,10 +179,10 @@ async function quyTrinh(lamTuDau, viec) {
   if (songSong) {
     viec.buocDang = "ve";
     nhat("Tách nhạc và chèn chữ/logo chạy cùng lúc cho nhanh");
-    await Promise.all([buocTachNhac(thongTin, viec, kq), buocVeHinh(kq)]);
+    await cho(Promise.all([buocTachNhac(thongTin, viec, kq), buocVeHinh(kq)]));
   } else {
     viec.buocDang = "nhac";
-    await buocTachNhac(thongTin, viec, kq);
+    await cho(buocTachNhac(thongTin, viec, kq));
   }
   // Bộ xử lý video có thể đã được tắt để nhường bộ nhớ cho AI tách nhạc → bật lại (song song với chèn chữ)
   const huaFf = ffDangBat() ? null : taiFfmpeg().then(ganVideo);
@@ -169,21 +190,22 @@ async function quyTrinh(lamTuDau, viec) {
   huaFf?.catch(() => {});
   if (!songSong) {
     viec.buocDang = "ve";
-    await buocVeHinh(kq);
+    await cho(buocVeHinh(kq));
   }
   dongChoVeHinh();
 
   // 4. Xuất video
   viec.buocDang = "long";
-  const tiengViet = await huaLong;
+  const tiengViet = await cho(huaLong);
   if (huaFf) { viec.buocDang = "xuat"; thongTin = await huaFf; }
   // Bộ xử lý video có thể vừa bị tắt để nhường bộ nhớ cho giọng máy → bật lại trước khi xuất
   if (!ffDangBat()) { viec.buocDang = "xuat"; await taiFfmpeg(); thongTin = await ganVideo(); }
   viec.buocDang = "xuat";
   buoc("xuat", "dang");
-  S.videoKetQua = await xuatVideo(tiengViet, thongTin, kq.wavNen, kq.hinh, kq.giamTheoLoi);
+  S.videoKetQua = await cho(xuatVideo(tiengViet, thongTin, kq.wavNen, kq.hinh, kq.giamTheoLoi));
   buoc("xuat", "xong", `${(S.videoKetQua.size / 1048576).toFixed(1)}MB`);
-  nhat(`🎉 HOÀN TẤT · tổng ${giayDaChay().toFixed(0)} giây · ${(S.videoKetQua.size / 1048576).toFixed(1)}MB`);
+  nhat(`🎉 HOÀN TẤT · tổng ${giayDaChay().toFixed(0)} giây · ${(S.videoKetQua.size / 1048576).toFixed(1)}MB${S.vuotCuoi ? ` · ⚠️ phần lời đọc vượt cuối video ${S.vuotCuoi.giay.toFixed(1)} giây đã bị cắt` : ""}`);
+  if (S.vuotCuoi) baoLoi(`⚠️ Video đã xuất nhưng lời đọc dài hơn video ${S.vuotCuoi.giay.toFixed(1)} giây (câu ở mốc ${dongHo(S.vuotCuoi.luc)}) – phần vượt bị cắt. Rút ngắn lời dịch đoạn cuối rồi bấm “🔁 Làm lại” nếu muốn đủ lời.`, true);
   hienKetQua();
 }
 
@@ -271,3 +293,10 @@ ghiMocCaiDat();
 khoiDongCuaVao();
 $("nut-bat-dau").addEventListener("click", () => chay(true));
 $("nut-lam-lai").addEventListener("click", () => chay(false));
+$("nut-dung").addEventListener("click", () => {
+  if (!S.dangChay || S.tinHieuDung?.aborted) return;
+  $("nut-dung").disabled = true;
+  nhat("⏹ Bấm Dừng → huỷ yêu cầu đang gửi, dừng hàng đợi giọng đọc");
+  S.dieuKhien.abort();
+  if (S.dangTachNhac) dungTachNhac();
+});
