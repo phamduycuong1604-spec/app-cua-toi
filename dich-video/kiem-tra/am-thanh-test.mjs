@@ -17,7 +17,8 @@ for (const goc of ["../am-thanh.js", "../../pha-rednote/web/phaha/am-thanh.js"])
   const tep = new URL(goc, import.meta.url);
   if (!fs.existsSync(tep)) continue;
   // thay phần import (nen.js, loi-noi.js cần trình duyệt) bằng bản giả để chạy được trên Node
-  const ma = fs.readFileSync(tep, "utf8").replace(/^import .*$/gm, "").replace(/^/, "const TAN_SO_DOC = 24000; const boChuThichAmThanh = (x) => x;\n");
+  const goc0 = fs.readFileSync(tep, "utf8");
+  const ma = goc0.replace(/^import .*$/gm, "").replace(/^/, "const TAN_SO_DOC = 24000;" + (/function boChuThichAmThanh/.test(goc0) ? "" : " const boChuThichAmThanh = (x) => x;") + "\n");
   const tam = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "am-")), "am-thanh.mjs");
   fs.writeFileSync(tam, ma);
   const { lamGon } = await import(tam);

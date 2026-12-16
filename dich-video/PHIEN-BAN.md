@@ -3,6 +3,27 @@
 Số phiên bản hiện ở đầu trang app và ở dòng đầu nhật ký mỗi lần chạy.
 Cách đọc: năm.tháng.ngày.lần-sửa-trong-ngày.
 
+## 2026.12.16.1
+Lồng tiếng Gemini viết lại theo quy trình PHA Rednote (bản đặc tả 16/12):
+- **Gemini 3.8 trả file WAV** (có phần đầu file): nay đọc đúng định dạng theo loại Google báo về. Trước đây phần
+  đầu file bị đọc như âm thanh → một tiếng "tách/xoẹt" rất ngắn ở đầu mỗi gói. Không gửi "temperature" nữa
+  (Gemini 3.8 không nhận), chỉ giữ "hạt giống".
+- **Khoá loại + giọng sau gói đầu tiên đọc được.** Sau đó nếu loại đó hết lượt / không dùng được trên mọi mã →
+  **tạm dừng**, giữ audio đã xong; không tự đổi loại Gemini, không tự chuyển Giọng máy. Trước khi có gói nào
+  thành công thì vẫn được thử loại khác / giọng kế tiếp.
+- **Lưu mọi gói đã đọc vào bộ nhớ máy (IndexedDB)**: tải lại trang, bấm Làm lại, hay sau khi tạm dừng vẫn dùng
+  lại được; chỉ đọc các gói còn thiếu. Không trộn audio khác loại/giọng (đổi giọng thì đọc mới).
+- Luôn gửi **1 yêu cầu mỗi lúc**; nhận **tối đa 20 mã**; hết lượt ngày chỉ khoá đúng cặp mã + loại;
+  mỗi yêu cầu tối đa 60 giây, mỗi gói thử tối đa 90 giây.
+- Giữ nguyên nguyên nhân lỗi của Google (mã HTTP, thông báo, finishReason, blockReason). "Không có audio"
+  không bị coi là hết lượt; nội dung bị từ chối thì báo ngay, không gửi lặp qua các mã khác.
+- **Bỏ chú thích nhạc / âm thanh** ("[nhạc nền]", "(vỗ tay)", "♪"…) khỏi lời đọc; dòng chỉ có nhạc không đọc và
+  không gộp lời trước/sau xuyên qua đoạn nhạc.
+- Thêm nút **⏹ Dừng** (huỷ yêu cầu đang gửi, giữ gói đã đọc). Lỗi lồng tiếng luôn báo đúng bước "Lồng tiếng"
+  và báo ngay (không chờ tách nhạc / chèn chữ xong).
+- Nhật ký "GEMINI-TTS · …": từng gói (mốc, số chữ, loại, giọng, mã số mấy, thời gian, số byte, mới hay dùng lại),
+  mốc dự kiến → thực tế, tốc độ, độ trễ. Lời đọc dài quá vượt cuối video → **cảnh báo rõ** (không âm thầm cắt).
+
 ## 2026.11.27.1
 - Thêm giọng lồng tiếng **VieNeu (máy Mac)**: AI đọc tiếng Việt VieNeu-TTS v3 Turbo chạy ngay trên máy Mac,
   không cần mã, không tốn lượt. Có nút bật/tắt trong ⚙️ Cài đặt (mặc định tắt). Chỉ dùng khi mở app bằng trình

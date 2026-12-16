@@ -286,6 +286,24 @@ export function coGian(x, tiSo) {
   return ra;
 }
 
+// ----- Chú thích nhạc / âm thanh không phải lời nói (vd "[nhạc nền]", "(vỗ tay)", "♪") -----
+// Chỉ bỏ những NHÃN ĐÃ BIẾT; mọi nội dung khác trong ngoặc (thuật ngữ, lời nói) giữ nguyên.
+// Trả về "" nếu cả dòng chỉ là chú thích (dòng đó không đọc, nhưng vẫn giữ khoảng thời gian trên video).
+const NHAN_NHAC = /^(?:(?:nhạc|âm nhạc)(?:\s+(?:mở đầu|dạo đầu|nền|dạo|không lời|kết thúc|nhẹ nhàng|sôi động|vui nhộn|vang lên))*|(?:intro|opening|background|outro|instrumental|soft)\s+music|music(?:\s+playing)?|音乐|音樂|背景音乐|背景音樂|片头音乐|片頭音樂|片尾音乐|片尾音樂|轻音乐|輕音樂)$/iu;
+const NHAN_AM_THANH = /^(?:(?:tiếng\s+)?(?:vỗ tay|cười|cười lớn|động|ồn|chuông|gió|mưa|hiệu ứng)|im lặng|không có lời(?: nói)?|applause|laughter|laughing|silence|no speech|sound effects?|sfx|鼓掌|笑声|笑聲|掌声|掌聲|无对白|無對白|无语音|無語音)$/iu;
+function laNhanAmThanh(chu, trongNgoac = false) {
+  const nhan = chu.normalize("NFC").trim().replace(/^[\s♪♫*#"'“”‘’]+|[\s♪♫*#"'“”‘’.!,:;…]+$/gu, "").trim();
+  return NHAN_NHAC.test(nhan) || (trongNgoac && NHAN_AM_THANH.test(nhan));
+}
+export function boChuThichAmThanh(chu) {
+  const ra = String(chu ?? "").normalize("NFC")
+    .replace(/\[([^\[\]\n]{1,120})\]|\(([^()\n]{1,120})\)|【([^【】\n]{1,120})】|（([^（）\n]{1,120})）/gu,
+      (ca, a, b, c, d) => (laNhanAmThanh(a ?? b ?? c ?? d, true) ? " " : ca))
+    .split(/\r?\n/).filter((dong) => !laNhanAmThanh(dong)).join("\n")
+    .replace(/[♪♫]+/gu, " ").trim();
+  return /[\p{L}\p{N}]/u.test(ra) ? ra : "";
+}
+
 // ----- Sửa chữ trước khi đọc để máy đọc đúng (số, ký hiệu, chữ Trung sót lại) -----
 const SO = ["không", "một", "hai", "ba", "bốn", "năm", "sáu", "bảy", "tám", "chín"];
 function docBaSo(n, dayDu) {
@@ -307,7 +325,7 @@ function docSo(so) {
 }
 const DON_VI = { kg: "ki lô gam", g: "gam", ml: "mi li lít", l: "lít", cm: "xen ti mét", mm: "mi li mét", m: "mét", km: "ki lô mét" };
 export function chuanHoaDoc(chu) {
-  return String(chu)
+  return boChuThichAmThanh(chu)
     .replace(/[㐀-鿿]+/g, " ") // chữ Trung còn sót
     .replace(/(\d)[.,](\d{3})(?!\d)/g, "$1$2") // 1.500 / 1,500 → 1500
     .replace(/(\d+)[.,](\d+)/g, (_, a, b) => `${docSo(a)} phẩy ${docSo(b)}`)

@@ -7,8 +7,9 @@ import {
   $, caiDat, S, nhat, ghiChu, cho, docLuu, ghiLuu, luuCaiDat, kyTuThang, congKyTu, thangNay, dongHo,
   dungDuocMayChu, mayChu, veDangNhap, quaMayChu, TAN_SO_DOC, NHANH_TOI_DA, laMayMac,
 } from "./nen.js";
-import { docGeminiTTS, soLuongDocGemini, luotDocConLai, batDauDocGemini, dungLaiDoan, moHinhDocChot, batDauLongTiengGemini, boLoaiDoc } from "./doc-gemini.js";
-import { taoWav, docWav, giaiMp3, tuBase64, lamGon, doiTanSo, coGian, chuanHoaDoc, chiaTheoCau } from "./am-thanh.js";
+import { docGeminiTTS, soLuongDocGemini, luotDocConLai, batDauDocGemini, dungLaiDoan, moHinhDocChot, giongDocChot, MO_HINH_DOC } from "./doc-gemini.js";
+import { maGoi, docGiongDaLuu, luuGiong, XU_LY_GIONG } from "./bo-nho-giong.js";
+import { taoWav, docWav, giaiMp3, tuBase64, lamGon, doiTanSo, coGian, chuanHoaDoc, chiaTheoCau, boChuThichAmThanh } from "./am-thanh.js";
 import { duPhong } from "./nghe-dich.js";
 import { tatFfmpeg, ffDangBat } from "./video.js";
 import { loiDeHieu } from "./loi.js";
@@ -63,8 +64,8 @@ async function goiDocGiong(dv, diaChi, tuyChon, kieu = "json") {
 
 // ----- Gemini -----
 // Gemini: xếp hàng, chọn mã + loại, chờ / đổi mã khi bị giới hạn – xem doc-gemini.js
-async function docGemini(chu) {
-  const kq = await docGeminiTTS(chu);
+async function docGemini(chu, goi, tinHieu) {
+  const kq = await docGeminiTTS(chu, goi, tinHieu);
   (globalThis.__phahaMhDoc ||= []).push(kq.moHinh); // để bộ kiểm tra xem loại Gemini đã đọc từng đoạn
   return kq;
 }
@@ -466,31 +467,70 @@ function khoaGiong(chu, dv, mh = moHinhDocChot()) {
   const c = caiDat.dv[dv] || {};
   return [dv, dv === "gemini" ? caiDat.giong : dv === "gc" ? giongGcLanNay || c.giong : c.giong || "", dv === "el" ? c.mh : dv === "gemini" ? mh || "" : "", chu].join("|");
 }
-export async function docCau(chu, dv) {
+// goi = { so, tong, start, end } (để ghi nhật ký); tinHieu = nút ⏹ Dừng
+export async function docCau(chu, dv, goi = {}, tinHieu = null) {
   chu = chuanHoaDoc(chu);
   if (!chu) return new Float32Array(0);
-  // Đoạn đã đọc thành công ở lần trước (Gemini: đúng loại đang dùng cho cả video) → dùng lại luôn, không tốn lượt
+  if (dv === "gemini") return docCauGemini(chu, goi, tinHieu);
+  // Đoạn đã đọc thành công ở lần trước → dùng lại luôn, không tốn lượt
   const daCo = khoGiong.get(khoaGiong(chu, dv));
-  if (daCo) {
-    if (dv === "gemini") dungLaiDoan();
-    return daCo.mau;
-  }
+  if (daCo) return daCo.mau;
   const kq = await DICH_VU[dv].doc(chu);
+  khoGiong.set(khoaGiong(chu, dv), { mau: lamSachGiong(kq), mh: "" });
+  return khoGiong.get(khoaGiong(chu, dv)).mau;
+}
+// Âm thanh trả về → 1 kênh 24 kHz, cắt lặng / lọc nhiễu 2 đầu, làm mềm, chỉnh âm lượng (CHƯA tăng tốc theo vị trí video)
+function lamSachGiong(kq) {
   let mau = kq.mau || Float32Array.from(kq.pcm, (v) => v / 32768);
   if (kq.tanSo !== TAN_SO_DOC) mau = doiTanSo(mau, kq.tanSo, TAN_SO_DOC);
-  mau = lamGon(mau);
-  khoGiong.set(khoaGiong(chu, dv, kq.moHinh), { mau, mh: kq.moHinh || "" });
+  return lamGon(mau);
+}
+// Gemini: tìm audio đã lưu (IndexedDB, đúng chữ + loại + giọng + cách xử lý) trước khi gọi; đọc xong lưu ngay
+async function docCauGemini(chu, goi, tinHieu) {
+  if (!moHinhDocChot()) batDauDocGemini(1); // nghe thử: chưa có lần lồng tiếng nào
+  const mh = moHinhDocChot(), giong = giongDocChot();
+  const daLuu = mh ? await docGiongDaLuu(await maGoi("gemini", giong, mh, chu)) : null;
+  if (daLuu) {
+    dungLaiDoan();
+    if (goi.so) nhat(`GEMINI-TTS · gói ${goi.so}/${goi.tong} · dùng audio đã lưu (${mh} / ${giong}) · không gọi lại`);
+    return daLuu.mau;
+  }
+  const kq = await DICH_VU.gemini.doc(chu, goi, tinHieu);
+  const mau = lamSachGiong(kq);
+  if (!mau.length) throw Object.assign(new Error("Gemini trả âm thanh không có tiếng"), { dv: "gemini" });
+  await luuGiong(await maGoi("gemini", kq.giong, kq.moHinh, chu), { mau, mh: kq.moHinh, giong: kq.giong, tanSo: TAN_SO_DOC, xuLy: XU_LY_GIONG });
+  if (tinHieu?.aborted) throw new DOMException("Đã dừng", "AbortError"); // đã lưu để lần sau dùng, nhưng không đặt vào lần chạy đã dừng
   return mau;
+}
+// Đếm số gói đã có audio lưu sẵn cho từng loại Gemini (cùng giọng) → khôi phục khoá loại + giọng
+async function demGoiDaLuu(nhom) {
+  const dem = {};
+  for (const mh of caiDat.mhDoc ? [caiDat.mhDoc] : MO_HINH_DOC) {
+    let n = 0;
+    for (const g of nhom) if (await docGiongDaLuu(await maGoi("gemini", caiDat.giong, mh, chuanHoaDoc(g.vi)))) n++;
+    dem[mh] = n;
+  }
+  return dem;
 }
 
 // Gemini: gộp các câu cách nhau dưới 1,2 giây (tối đa ~40 giây) vào 1 lần đọc: ít lượt hơn → đỡ phải chờ giới hạn mỗi phút và đỡ tốn lượt ngày.
 // Các dịch vụ khác tính theo số chữ nên đọc từng câu cho khớp miệng.
 function chiaNhom(cau, dv) {
   if (dv !== "gemini") return cau.map((c) => ({ start: c.start, end: c.end, vi: c.vi.trim() }));
+  // câu dài quá 40 giây → chia nhỏ ở ranh giới từ (vẫn giữ liên kết với câu gốc)
+  const tungCau = cau.flatMap((c) => {
+    const tu = c.vi.trim().split(/\s+/), so = Math.min(tu.length, Math.ceil((c.end - c.start) / 40));
+    if (so <= 1) return [c];
+    return Array.from({ length: so }, (_, i) => ({
+      ...c, start: c.start + ((c.end - c.start) * i) / so, end: c.start + ((c.end - c.start) * (i + 1)) / so,
+      vi: tu.slice(Math.floor((tu.length * i) / so), Math.floor((tu.length * (i + 1)) / so)).join(" "), tachGoi: i === 0 && c.tachGoi,
+    }));
+  });
   const nhom = [];
-  for (const c of cau) {
+  for (const c of tungCau) {
     const cuoi = nhom[nhom.length - 1];
-    if (cuoi && c.start - cuoi.end < 1.2 && c.end - cuoi.start <= 40) {
+    // không gộp xuyên qua dòng chỉ có nhạc/âm thanh (tachGoi)
+    if (cuoi && !c.tachGoi && c.start - cuoi.end < 1.2 && c.end - cuoi.start <= 40) {
       cuoi.end = Math.max(cuoi.end, c.end);
       cuoi.vi += " " + c.vi.trim();
       cuoi.cac.push(c);
@@ -501,7 +541,21 @@ function chiaNhom(cau, dv) {
   return nhom;
 }
 // Câu có lời Việt đọc được (bỏ câu rỗng / chỉ có chữ Trung, ký hiệu – dịch vụ đọc sẽ báo lỗi nếu gửi chữ trống)
-const cauDocDuoc = () => S.cacCau.filter((c) => chuanHoaDoc(c.vi));
+// Câu có lời Việt đọc được. Dòng CHỈ có chú thích nhạc/âm thanh ("[nhạc nền]"…) thì không đọc, giữ khoảng thời gian
+// đó trên video và đánh dấu câu sau là ranh giới gói (tachGoi) để không gộp lời trước/sau xuyên qua đoạn nhạc
+const cauDocDuoc = () => {
+  const ra = [];
+  let tachGoi = false;
+  for (const c of S.cacCau) {
+    if (!chuanHoaDoc(c.vi)) {
+      if (String(c.vi || "").trim() && !boChuThichAmThanh(c.vi)) tachGoi = true;
+      continue;
+    }
+    ra.push({ ...c, tachGoi });
+    tachGoi = false;
+  }
+  return ra;
+};
 
 // =====================================================
 // LỒNG TIẾNG CẢ VIDEO → file WAV dài bằng video
@@ -509,6 +563,10 @@ const cauDocDuoc = () => S.cacCau.filter((c) => chuanHoaDoc(c.vi));
 export async function longTieng() {
   try {
     return await longTiengThu();
+  } catch (loi) {
+    // lỗi của bước Lồng tiếng: luôn báo đúng bước này (dù đang chạy song song với tách nhạc / chèn chữ)
+    if (loi && typeof loi === "object") loi.buoc = "long";
+    throw loi;
   } finally {
     giongGcLanNay = null;
   }
@@ -527,8 +585,10 @@ async function longTiengThu() {
       }
       // Gemini mã miễn phí: ~10 lượt/ngày mỗi loại. Tính trước số lượt cần; biết chắc không đủ (hoặc đã hết sạch) thì bỏ qua ngay
       if (dv === "gemini" && ke) {
-        const can = chiaNhom(cauDocDuoc(), "gemini").length, con = luotDocConLai();
-        if (con !== null && can > con) {
+        const nhom = chiaNhom(cauDocDuoc(), "gemini"), can = nhom.length, con = luotDocConLai();
+        // đã có gói Gemini lưu sẵn (lần trước) → đã khoá giọng: không bỏ qua, đọc tiếp phần còn thiếu (hoặc tạm dừng)
+        const coSan = con !== null && can > con ? Object.values(await demGoiDaLuu(nhom)).some((n) => n > 0) : false;
+        if (con !== null && can > con && !coSan) {
           nhat(con ? `⏩ Bỏ qua Gemini: cần ~${can} lượt đọc, mọi mã chỉ còn ~${con} lượt hôm nay → đọc thẳng bằng ${ke}` : `⏩ Bỏ qua Gemini: mọi loại Gemini ở mọi mã đã hết lượt hôm nay → đọc thẳng bằng ${ke}`);
           loiCuoi = new Error("HET_NGAY");
           continue;
@@ -536,6 +596,12 @@ async function longTiengThu() {
       }
       return await longTiengBang(dv);
     } catch (loi) {
+      if (loi?.name === "AbortError") throw loi;
+      // Gemini đã khoá loại + giọng mà không đọc tiếp được → TẠM DỪNG, giữ audio; không chuyển giọng dự phòng
+      if (dv === "gemini" && (loi?.tamDungTts || loi?.tuChoi)) {
+        nhat(`⏸ GEMINI-TTS · tạm dừng · đã giữ các gói đọc xong · không chuyển loại Gemini hay giọng dự phòng`);
+        throw loi;
+      }
       loiCuoi = loi;
       if (loi.hetLuot && dv === "el") ghiDvHetThang("el");
       if (ke) nhat(`↪️ Đọc bằng ${DICH_VU[dv].ten} không được (${loiDeHieu(loi).split("\n")[0]}) → đọc lại toàn bộ bằng ${ke}`);
@@ -544,25 +610,20 @@ async function longTiengThu() {
   throw loiCuoi;
 }
 
-// Gemini: cả video 1 loại. Loại đang dùng không đọc tiếp được → đọc lại CẢ video bằng loại khác
-// (không ghép 2 loại trong 1 video; đoạn đã đọc vẫn nằm trong bộ nhớ, lần sau dùng lại được)
 async function longTiengBang(dv) {
-  if (dv !== "gemini") return longTiengBangThat(dv);
-  batDauLongTiengGemini();
-  for (let lan = 0; ; lan++) {
-    try {
-      return await longTiengBangThat(dv);
-    } catch (loi) {
-      if (!loi?.doiLoai || lan >= 4) throw loi;
-      boLoaiDoc(loi.doiLoai);
-      nhat(`↻ ${loi.message} → đọc lại CẢ video bằng loại Gemini khác để cả video chỉ 1 giọng`);
-    }
-  }
+  return longTiengBangThat(dv);
 }
 async function longTiengBangThat(dv) {
   const cau = chiaNhom(cauDocDuoc(), dv);
-  // chốt 1 loại Gemini cho cả video (ưu tiên loại đã đọc sẵn nhiều đoạn trong bộ nhớ)
-  if (dv === "gemini") batDauDocGemini(cau.length, (mh) => cau.filter((c) => khoGiong.has(khoaGiong(chuanHoaDoc(c.vi), "gemini", mh))).length);
+  if (dv === "gemini") {
+    const chuThich = S.cacCau.filter((c) => String(c.vi || "").trim() && boChuThichAmThanh(c.vi) !== String(c.vi).normalize("NFC").trim()).length;
+    if (chuThich) nhat(`Lồng tiếng: bỏ chú thích nhạc/âm thanh ở ${chuThich} dòng khỏi chữ đọc · giữ mốc thời gian gốc, không đọc chú thích thành lời`);
+    // audio đã lưu của loại nào (cùng giọng) → khoá luôn loại đó; chỉ đọc các gói còn thiếu
+    const daLuu = await demGoiDaLuu(cau);
+    batDauDocGemini(cau.length, (mh) => daLuu[mh] || 0);
+    const taiDung = daLuu[moHinhDocChot()] || 0;
+    nhat(`GEMINI-TTS · bắt đầu · ${cau.length} gói · tái dùng ${taiDung} · còn thiếu ${cau.length - taiDung} · gửi tuần tự từng gói`);
+  }
   const boQua = S.cacCau.length - cauDocDuoc().length;
   if (boQua) nhat(`⚠️ ${boQua}/${S.cacCau.length} câu không có lời Việt để đọc (chưa dịch được) – xem các dòng trống trong bảng lời thoại để điền`);
   const donVi = dv === "gemini" ? "lượt đọc" : "câu";
@@ -570,20 +631,34 @@ async function longTiengBangThat(dv) {
   if (dv === "may") await nhuongBoNhoChoGiongMay();
   const bd = Date.now();
   const cacGiong = await docTatCa(cau, dv, donVi);
+  if (S.tinHieuDung?.aborted) throw new DOMException("Đã dừng", "AbortError");
   if (dv === "may") tatGiongMay(); // đọc xong → tắt bộ đọc để trả bộ nhớ cho bước xuất video
   nhat(`Đã đọc ${cau.length} ${donVi}, ${cau.reduce((n, c) => n + c.vi.length, 0)} ký tự bằng ${DICH_VU[dv].ten}${tenGiong(dv) ? " / " + tenGiong(dv) : ""} · ${((Date.now() - bd) / 1000).toFixed(1)} giây`);
-  // Gemini: cắt mỗi lượt (nhiều câu) ra từng câu tại chỗ ngắt hơi → mỗi câu đặt đúng mốc giờ của nó
+  // Gemini: cắt mỗi gói (đọc liền nhiều câu) ra từng câu tại chỗ ngắt hơi → mỗi câu đặt vào mốc của nó.
+  // Chỗ cắt là ƯỚC LƯỢNG (khoảng lặng gần vị trí đoán theo số chữ), không phải căn chính xác từng chữ
   let dsCau = cau, dsGiong = cacGiong;
   if (dv === "gemini") {
     dsCau = [];
     dsGiong = [];
     cau.forEach((g, i) => {
       const phan = g.cac.length > 1 ? chiaTheoCau(cacGiong[i], g.cac.map((c) => chuanHoaDoc(c.vi).length)) : [cacGiong[i]];
-      g.cac.forEach((c, j) => { dsCau.push({ start: c.start, end: c.end, vi: c.vi }); dsGiong.push(phan[j] || new Float32Array(0)); });
+      g.cac.forEach((c, j) => { dsCau.push({ start: c.start, end: c.end, vi: c.vi, goi: i }); dsGiong.push(phan[j] || new Float32Array(0)); });
     });
-    if (dsCau.length > cau.length) nhat(`Cắt ${cau.length} lượt đọc thành ${dsCau.length} câu, đặt từng câu đúng mốc giờ (khớp phụ đề và hình)`);
+    if (dsCau.length > cau.length) nhat(`Cắt ${cau.length} gói đọc thành ${dsCau.length} câu tại chỗ ngắt hơi (ước lượng) rồi đặt từng câu vào mốc của nó`);
   }
-  return taoWav(xepGiongVaoVideo(dsCau, dsGiong), TAN_SO_DOC);
+  const { tong, viTri } = xepGiongVaoVideo(dsCau, dsGiong);
+  if (dv === "gemini")
+    cau.forEach((g, i) => {
+      const ds = viTri.filter((v) => v.goi === i);
+      if (!ds.length) return;
+      const treMax = Math.max(...ds.map((v) => v.tre));
+      nhat(`GEMINI-TTS · đặt gói ${i + 1}/${cau.length}: dự kiến ${dongHo(g.start)} → thực tế ${dongHo(ds[0].batDau)} · tốc độ ${Math.max(...ds.map((v) => v.tiSo)).toFixed(2)}× · trễ tối đa ${treMax.toFixed(1)} giây`);
+    });
+  // Lời đọc dài quá, kéo qua cuối video → báo rõ (bước xuất video sẽ cắt phần vượt), không âm thầm bỏ
+  const cuoi = viTri.reduce((a, v) => (v.ketThuc > (a?.ketThuc || 0) ? v : a), null);
+  S.vuotCuoi = cuoi && cuoi.ketThuc > S.thoiLuong + 0.05 ? { giay: cuoi.ketThuc - S.thoiLuong, luc: cuoi.start } : null;
+  if (S.vuotCuoi) nhat(`⚠️ Lời đọc vượt cuối video ${S.vuotCuoi.giay.toFixed(1)} giây (câu ở mốc ${dongHo(S.vuotCuoi.luc)}) – phần vượt sẽ bị cắt khi xuất. Rút ngắn lời dịch cuối video rồi bấm “🔁 Làm lại” nếu muốn đủ lời.`);
+  return taoWav(tong, TAN_SO_DOC);
 }
 
 // Giọng máy cần nhiều bộ nhớ lúc khởi động → chờ tách nhạc / chèn chữ đang chạy xong, tạm tắt bộ xử lý video
@@ -609,12 +684,14 @@ async function docTatCa(cau, dv, donVi) {
   let xong = 0, hong = false, edgeHongLienTiep = 0;
   await Promise.all(Array.from({ length: DICH_VU[dv].cungLuc }, async () => {
     while (hang.length && !hong) {
+      if (S.tinHieuDung?.aborted) throw new DOMException("Đã dừng", "AbortError");
       const i = hang.shift();
       try {
-        cacGiong[i] = await docCau(cau[i].vi, dv);
+        cacGiong[i] = await docCau(cau[i].vi, dv, { so: i + 1, tong: cau.length, start: cau[i].start, end: cau[i].end }, S.tinHieuDung);
         if (dv !== "may") S.baoChonGiong("khac");
         edgeHongLienTiep = 0;
       } catch (loi) {
+        if (loi?.name === "AbortError") { hong = true; throw loi; }
         // Edge hỏng 3 câu liền (hoặc ngay câu đầu tiên chưa đọc được câu nào) → Microsoft đang chặn, bỏ Edge luôn
         if (dv === "edge" && !loi.edgeYeu && (++edgeHongLienTiep >= 3 || (xong === 0 && edgeHongLienTiep >= 2)))
           loi = Object.assign(new Error(`Edge hỏng ${edgeHongLienTiep} câu liền`), { status: loi.status, dv, edgeYeu: true });
@@ -644,6 +721,7 @@ function xepGiongVaoVideo(cau, cacGiong) {
   const tong = new Float32Array(Math.ceil(S.thoiLuong * TAN_SO_DOC) + TAN_SO_DOC);
   let conTro = 0, soTre = 0, treMax = 0;
   let canDoc = 0, choTrong = 0;
+  const viTri = []; // { goi, start, batDau, tiSo, tre, ketThuc } – để ghi nhật ký và kiểm tra vượt cuối video
   cau.forEach((c, i) => {
     if (!cacGiong[i]?.length) return;
     canDoc += cacGiong[i].length / TAN_SO_DOC;
@@ -663,11 +741,12 @@ function xepGiongVaoVideo(cau, cacGiong) {
     const tran = Math.min(tre > 1 ? 1.9 : NHANH_TOI_DA, chung + (tre > 1 ? 0.25 : 0.1));
     const tiSo = Math.min(tran, Math.max(chung, dai / choPhep));
     if (tiSo > 1.02) mau = coGian(mau, tiSo);
-    const viTri = Math.round(batDau * TAN_SO_DOC);
-    for (let k = 0; k < mau.length && viTri + k < tong.length; k++) tong[viTri + k] += mau[k];
+    const viTriMau = Math.round(batDau * TAN_SO_DOC);
+    for (let k = 0; k < mau.length && viTriMau + k < tong.length; k++) tong[viTriMau + k] += mau[k];
     conTro = batDau + mau.length / TAN_SO_DOC;
+    viTri.push({ goi: c.goi, start: c.start, batDau, tiSo: Math.max(1, tiSo), tre, ketThuc: conTro });
     if (tre > 0.3) { soTre++; treMax = Math.max(treMax, tre); }
   });
   if (soTre) nhat(`Lời Việt dài hơn lời gốc: ${soTre} câu phải lùi lại cho khỏi đè nhau (trễ nhiều nhất ${treMax.toFixed(1)} giây)`);
-  return tong;
+  return { tong, viTri };
 }

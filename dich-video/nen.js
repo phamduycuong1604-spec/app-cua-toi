@@ -11,7 +11,7 @@ export const API_GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 // và ghi thay đổi vào PHIEN-BAN.md. Hiện ở đầu trang và dòng đầu nhật ký để biết máy đang chạy bản nào.
 // Đang mở app bằng trình duyệt trên máy Mac (không phải iPhone/iPad – iPad cũng báo "Macintosh" nhưng có cảm ứng)
 export const laMayMac = () => /Macintosh/.test(navigator.userAgent) && (navigator.maxTouchPoints || 0) < 2;
-export const PHIEN_BAN = "2026.11.27.1";
+export const PHIEN_BAN = "2026.12.16.1";
 export const TAN_SO_NGHE = 16000; // âm thanh gửi đi nghe: 16.000 mẫu/giây, 1 kênh
 export const TAN_SO_DOC = 24000; // giọng đọc trả về / ghép vào video
 export const DOAN_NGHE = 90; // mỗi lần gửi khoảng 1,5 phút âm thanh (đoạn ngắn trả lời nhanh, gửi song song)
@@ -163,8 +163,8 @@ export function buoc(ten, trangThai, chu = "") {
 export function ghiChu(ten, chu) {
   document.querySelector(`[data-buoc="${ten}"] em`).textContent = chu;
 }
-export function baoLoi(chu) {
-  if (chu) nhat("❌ BÁO LỖI: " + chu.replace(/\n/g, " / "));
+export function baoLoi(chu, canhBao = false) {
+  if (chu) nhat((canhBao ? "⚠️ CẢNH BÁO: " : "❌ BÁO LỖI: ") + chu.replace(/\n/g, " / "));
   $("loi").textContent = chu;
   $("loi").classList.toggle("an", !chu);
 }
